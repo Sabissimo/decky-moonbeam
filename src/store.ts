@@ -13,12 +13,29 @@ export interface Settings {
   replaceSteamStream: boolean;
   // Detailed log lines and game page snapshots for troubleshooting
   debugLog: boolean;
+  // Moonlight client to use instead of the detected one (AppImage or binary path)
+  clientPath: string;
+}
+
+/** A Moonlight client found by the backend (Flatpak Moonlight, a Pyrolight/Moonlight AppImage or binary). */
+export interface Client {
+  kind: "flatpak" | "appimage" | "native";
+  // Pyrolight understands --app-id
+  flavor: "moonlight" | "pyrolight";
+  name: string;
+  version: string;
+  exe: string;
+  startDir: string;
+  conf: string;
+  source: "auto" | "manual";
 }
 
 export interface Host {
   name: string;
   uuid: string;
   apps: string[];
+  // Host app ids by app name, when known
+  appIds: Record<string, string>;
   // Moonlight saved the PC's MAC address, needed for Wake-on-LAN
   canWake: boolean;
 }
@@ -26,13 +43,26 @@ export interface Host {
 export interface State {
   settings: Settings;
   hosts: Host[];
+  // Client in use (null: none found, Flatpak Moonlight is assumed)
+  client: Client | null;
+  clients: Client[];
+  // Why the client path set in the menu can't be used
+  clientError: string | null;
   // Apps of all hosts (a game can be streamed when any host has it)
   apps: string[];
   loaded: boolean;
   error: string | null;
 }
 
-const getState = callable<[], { settings: Settings; hosts: Host[] }>("get_state");
+interface BackendState {
+  settings: Settings;
+  hosts: Host[];
+  client: Client | null;
+  clients: Client[];
+  clientError: string | null;
+}
+
+const getState = callable<[], BackendState>("get_state");
 const saveSettings = callable<[settings: Partial<Settings>], void>("set_settings");
 export type AppSource = "moonlight" | "host" | "saved";
 
@@ -70,8 +100,11 @@ export function logToBackend(message: string): void {
 type Listener = (state: State) => void;
 
 let state: State = {
-  settings: { host: null, address: "", quitAfter: false, shortcutAppId: null, collection: true, preferred: {}, replaceSteamStream: false, debugLog: false },
+  settings: { host: null, address: "", quitAfter: false, shortcutAppId: null, collection: true, preferred: {}, replaceSteamStream: false, debugLog: false, clientPath: "" },
   hosts: [],
+  client: null,
+  clients: [],
+  clientError: null,
   apps: [],
   loaded: false,
   error: null
@@ -108,7 +141,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 }
 
 export async function loadState(): Promise<void> {
-  let response: { settings: Settings; hosts: Host[] };
+  let response: BackendState;
   try {
     setState({ error: null });
     response = await withTimeout(getState(), 10000, "Moonbeam backend");
@@ -117,13 +150,14 @@ export async function loadState(): Promise<void> {
     throw error;
   }
 
-  const { settings, hosts } = response;
+  const { settings, hosts, client, clients, clientError } = response;
   // Pick the only/first known host automatically
-  if (settings.host === null && hosts.length > 0) {
+  // (also after switching clients, whose configs may name the PC differently)
+  if (hosts.length > 0 && !hosts.some((host) => host.name === settings.host)) {
     settings.host = hosts[0].name;
     await saveSettings({ host: settings.host });
   }
-  setState({ settings, hosts, apps: allApps(hosts), loaded: true });
+  setState({ settings, hosts, client, clients, clientError, apps: allApps(hosts), loaded: true });
 }
 
 export async function updateSettings(update: Partial<Settings>): Promise<void> {

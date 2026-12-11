@@ -1,5 +1,5 @@
 import { ButtonItem, ConfirmModal, Dropdown, Field, PanelSection, PanelSectionRow, TextField, ToggleField, showModal, staticClasses } from "@decky/ui";
-import { Host, ScannedHost, State, checkHosts, loadState, refreshHostApps, scanHosts, shutdownHost, subscribe, updateSettings,
+import { Client, Host, ScannedHost, State, checkHosts, loadState, refreshHostApps, scanHosts, shutdownHost, subscribe, updateSettings,
   useMoonbeamState, wakeHost } from "./store";
 import { definePlugin, toaster } from "@decky/api";
 import { MoonbeamIcon } from "./icon";
@@ -42,6 +42,53 @@ function NetworkScan() {
           />
         </PanelSectionRow>
       ))}
+    </PanelSection>
+  );
+}
+
+function describeClient(client: Client): string {
+  const kind = client.kind === "flatpak" ? "Flatpak" : client.kind === "appimage" ? "AppImage" : "installed";
+  const version = client.version === "" ? "" : ` ${client.version}`;
+  return `${client.name}${version} (${kind}${client.source === "manual" ? ", set here" : ""})`;
+}
+
+/** The Moonlight client in use, and an optional path to use another one. */
+function ClientSection({ state }: { state: State }) {
+  const [path, setPath] = useState<string | null>(null);
+  const { client, clients, clientError, settings } = state;
+  const others = clients.slice(1).map(describeClient);
+
+  const save = async (value: string): Promise<void> => {
+    await updateSettings({ clientPath: value });
+    // Hosts and app lists come from the new client's config
+    await loadState();
+  };
+
+  return (
+    <PanelSection title="Client">
+      <PanelSectionRow>
+        <Field
+          label={client === null ? "No Moonlight client found" : describeClient(client)}
+          description={client === null
+            ? "Install Moonlight (Flatpak) or put a Pyrolight/Moonlight AppImage in ~/Downloads or ~/Applications. Flatpak Moonlight is assumed meanwhile."
+            : `${client.kind === "flatpak" ? "com.moonlight_stream.Moonlight" : client.exe}${others.length > 0 ? ` · also found: ${others.join(", ")}` : ""}`}
+        />
+      </PanelSectionRow>
+      {clientError !== null && <PanelSectionRow>{clientError}</PanelSectionRow>}
+      <PanelSectionRow>
+        <TextField
+          label="Client path (optional)"
+          description="A Moonlight or Pyrolight AppImage or binary to use instead, e.g. ~/Applications/pyrolight.AppImage"
+          value={path ?? settings.clientPath}
+          onChange={(event) => setPath(event.target.value)}
+          onBlur={() => {
+            if (path !== null && path.trim() !== settings.clientPath) {
+              save(path.trim()).catch((e) => console.error(e));
+            }
+            setPath(null);
+          }}
+        />
+      </PanelSectionRow>
     </PanelSection>
   );
 }
@@ -166,7 +213,7 @@ function Content() {
       const results = await refreshHostApps();
       const lines = results.map(({ host, source, apps: count, error }) => (source === "saved"
         ? `${host}: not reachable, using saved list. ${error ?? ""}`
-        : `${host}: ${count} apps from ${source === "moonlight" ? "Moonlight" : "the PC directly"}`));
+        : `${host}: ${count} apps from ${source === "moonlight" ? state.client?.name ?? "Moonlight" : "the PC directly"}`));
       toast(lines.join("\n"));
     } finally {
       setRefreshing(false);
@@ -192,12 +239,13 @@ function Content() {
       <>
         <PanelSection title="No paired PC">
           <PanelSectionRow>
-            Pair your PC in the Moonlight app (Flatpak) and open its app list once, then reload.
+            Pair your PC in {state.client?.name ?? "Moonlight"} and open its app list once, then reload.
           </PanelSectionRow>
           <PanelSectionRow>
             <ButtonItem layout="below" onClick={() => { loadState().catch((e) => console.error(e)); }}>Reload</ButtonItem>
           </PanelSectionRow>
         </PanelSection>
+        <ClientSection state={state} />
         <NetworkScan />
       </>
     );
@@ -244,6 +292,7 @@ function Content() {
         </PanelSectionRow>
       </PanelSection>
       <PcPower hosts={hosts} />
+      <ClientSection state={state} />
       <PanelSection title="Options">
         <PanelSectionRow>
           <ToggleField
