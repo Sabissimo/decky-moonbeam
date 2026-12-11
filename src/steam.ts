@@ -1,10 +1,9 @@
 import type { AppDetails, ELaunchSource } from "@decky/ui/dist/globals/steam-client/App";
+import { ShortcutTarget, buildLaunchOptions, folderOf, isOurShortcut, shellQuote, shortcutTarget, storedAs } from "./launch";
 import { getCurrentState, logToBackend, updateSettings } from "./store";
 import { Navigation, Router } from "@decky/ui";
 import { toaster } from "@decky/api";
 
-const FLATPAK_EXE = "/usr/bin/flatpak";
-const MOONLIGHT_ID = "com.moonlight_stream.Moonlight";
 const SHORTCUT_NAME = "Moonbeam";
 
 interface AppOverview {
@@ -57,23 +56,32 @@ function getAppDetails(appId: number): Promise<AppDetails | null> {
   });
 }
 
-/** Quotes a value for the shortcut's launch options, which Steam passes through a shell. */
-function shellQuote(value: string): string {
-  return `"${value.replace(/(["\\$`])/g, "\\$1")}"`;
+/**
+ * Points the shortcut at the client in use, e.g. after switching from Flatpak Moonlight to a Pyrolight AppImage.
+ * A Flatpak shortcut is left as Steam made it (start folder included), as before clients were detected.
+ */
+async function retarget(appId: number, details: AppDetails, target: ShortcutTarget): Promise<boolean> {
+  const exeOk = storedAs(details.strShortcutExe, target.exe);
+  const startDir = target.startDir || folderOf(target.exe);
+  const startDirOk = target.startDir === "" ? exeOk : storedAs(details.strShortcutStartDir, startDir);
+  if (exeOk && startDirOk) {
+    return true;
+  }
+  logToBackend(`Pointing the shortcut at ${target.exe} (was ${details.strShortcutExe})`);
+  SteamClient.Apps.SetShortcutExe(appId, shellQuote(target.exe));
+  SteamClient.Apps.SetShortcutStartDir(appId, shellQuote(startDir));
+  return await waitFor(async () => storedAs((await getAppDetails(appId))?.strShortcutExe ?? "", target.exe));
 }
 
-function isOurShortcut(details: AppDetails | null): boolean {
-  return details !== null && details.strShortcutExe.includes("flatpak");
-}
-
-/** Returns the hidden Moonbeam shortcut, creating it if needed. */
-async function ensureShortcut(): Promise<number | null> {
+/** Returns the hidden Moonbeam shortcut for the client, creating or updating it if needed. */
+async function ensureShortcut(target: ShortcutTarget): Promise<number | null> {
   const stored = getCurrentState().settings.shortcutAppId;
-  if (stored !== null && getOverview(stored) !== null && isOurShortcut(await getAppDetails(stored))) {
-    return stored;
+  const details = stored !== null && getOverview(stored) !== null ? await getAppDetails(stored) : null;
+  if (stored !== null && details !== null && isOurShortcut(details.strShortcutExe, target)) {
+    return await retarget(stored, details, target) ? stored : null;
   }
 
-  const appId = await SteamClient.Apps.AddShortcut(SHORTCUT_NAME, FLATPAK_EXE, "", "");
+  const appId = await SteamClient.Apps.AddShortcut(SHORTCUT_NAME, target.exe, target.startDir, "");
   if (typeof appId !== "number" || !await waitFor(() => getOverview(appId) !== null)) {
     console.error("Moonbeam: failed to add shortcut", appId);
     return null;
@@ -81,29 +89,22 @@ async function ensureShortcut(): Promise<number | null> {
 
   getCollectionStore()?.SetAppsAsHidden([appId], true);
   await updateSettings({ shortcutAppId: appId });
-  return appId;
-}
-
-export function buildLaunchOptions(host: string, hostApp: string, quitAfter: boolean): string {
-  const args = ["run", MOONLIGHT_ID];
-  if (quitAfter) {
-    args.push("--quit-after");
-  }
-  args.push("stream", shellQuote(host), shellQuote(hostApp));
-  return args.join(" ");
+  const created = await getAppDetails(appId);
+  return created === null || await retarget(appId, created, target) ? appId : null;
 }
 
 export async function streamGame(gameName: string, host: string, hostApp: string): Promise<void> {
-  const { settings } = getCurrentState();
+  const { settings, client, hosts } = getCurrentState();
 
-  const appId = await ensureShortcut();
+  const appId = await ensureShortcut(shortcutTarget(client));
   if (appId === null) {
     toaster.toast({ title: "Moonbeam", body: "Failed to create the Moonlight shortcut. Try restarting Steam." });
     return;
   }
 
   // Shortcut name is what Steam shows while the stream is running
-  const launchOptions = buildLaunchOptions(host, hostApp, settings.quitAfter);
+  const hostAppId = hosts.find((entry) => entry.name === host)?.appIds?.[hostApp];
+  const launchOptions = buildLaunchOptions(client, host, hostApp, settings.quitAfter, hostAppId);
   SteamClient.Apps.SetShortcutName(appId, gameName);
   SteamClient.Apps.SetAppLaunchOptions(appId, launchOptions);
   const applied = await waitFor(async () => (await getAppDetails(appId))?.strLaunchOptions === launchOptions);
@@ -113,7 +114,7 @@ export async function streamGame(gameName: string, host: string, hostApp: string
     return;
   }
 
-  console.log(`Moonbeam: streaming "${hostApp}" from ${host}`);
+  logToBackend(`Streaming "${hostApp}" from ${host} with ${client?.name ?? "Flatpak Moonlight"}: ${launchOptions}`);
   SteamClient.Apps.RunGame(gameId, "", -1, 100 as ELaunchSource);
 }
 

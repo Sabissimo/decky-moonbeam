@@ -7,7 +7,8 @@
     "build": "rollup -c",
     "watch": "rollup -c -w",
     "typecheck": "tsc --noEmit",
-    "test": "python3 -m unittest discover -s tests"
+    "test": "python3 -m unittest discover -s tests && pnpm run test:frontend",
+    "test:frontend": "tsc -p tests && node --test .test-build/tests/launch.test.js"
   },
   "repository": {
     "type": "git",
@@ -26,6 +27,7 @@
     "@decky/rollup": "^1.0.2",
     "@decky/ui": "^4.11.0",
     "@rollup/rollup-linux-x64-musl": "^4.53.3",
+    "@types/node": "^22.20.8",
     "@types/react": "19.1.1",
     "@types/react-dom": "19.1.1",
     "@types/webpack": "^5.28.5",
