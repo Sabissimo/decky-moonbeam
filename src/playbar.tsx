@@ -20,7 +20,8 @@
  * page, for games that match a host app. Everything else renders unchanged.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { DialogButton, Menu, MenuItem, appActionButtonClasses, appDetailsClasses, showContextMenu } from "@decky/ui";
+import { DialogButton, Menu, MenuItem, showContextMenu } from "@decky/ui";
+import { actionClass, appDetailsClass, classSelector } from "./classes";
 import { ReactElement, ReactNode, cloneElement, isValidElement } from "react";
 import { findHostApp, findHostsForGame, normalizeName } from "./match";
 import { checkHosts, getCurrentState, logToBackend, orderedHosts, updateSettings } from "./store";
@@ -69,7 +70,7 @@ function refreshPlayBar(): void {
  * (Remote Play disabled).
  */
 function streamingAvailable(): boolean {
-  const className = appActionButtonClasses.StreamingSelector;
+  const className = actionClass("StreamingSelector");
   if (pageRoot !== null && className) {
     return pageRoot.querySelector(`.${CSS.escape(className)}:not(.${OWN_SELECTOR_CLASS})`) !== null;
   }
@@ -142,8 +143,8 @@ let moonbeamOnButton = false;
  * Classes Steam sets itself (in the row's React props) are never removed.
  */
 function syncRowClasses(): void {
-  const containerClass = appActionButtonClasses.PlayButtonContainer;
-  const selectorClass = appActionButtonClasses.StreamingSelector;
+  const containerClass = actionClass("PlayButtonContainer");
+  const selectorClass = actionClass("StreamingSelector");
   if (pageRoot === null || !containerClass || !selectorClass) {
     return;
   }
@@ -154,12 +155,13 @@ function syncRowClasses(): void {
       saveIcon(SELECTOR_ICON_KEY, steamSelector);
       // Steam's own Stream state (a PC chosen in Steam's ▼): its button shows Steam's stream icon
       if (!moonbeamOnButton && currentGame !== null && selectedRemoteClient(getOverview(currentGame.appId)) !== null) {
-        saveIcon(STREAM_ICON_KEY, row.querySelector(`.${CSS.escape(appActionButtonClasses.PlayButton)}`));
+        const playButton = classSelector(actionClass("PlayButton"));
+        saveIcon(STREAM_ICON_KEY, playButton === null ? null : row.querySelector(playButton));
       }
     }
     const wanted: Array<[string, boolean]> = [
-      [appActionButtonClasses.ShowingStreaming, row.querySelector(`.${OWN_SELECTOR_CLASS}`) !== null],
-      [appActionButtonClasses.Green, moonbeamOnButton]
+      [actionClass("ShowingStreaming"), row.querySelector(`.${OWN_SELECTOR_CLASS}`) !== null],
+      [actionClass("Green"), moonbeamOnButton]
     ];
     for (const [className, ours] of wanted) {
       if (className) {
@@ -496,7 +498,7 @@ function ownSelector(game: Game): ReactNode {
     <Button
       key="moonbeam-selector"
       noFocusRing
-      className={`${appActionButtonClasses.StreamingSelector} ${OWN_SELECTOR_CLASS}`}
+      className={`${actionClass("StreamingSelector")} ${OWN_SELECTOR_CLASS}`}
       onClick={(event: any) => openLaunchMenu(event, game)}
     >
       {/* Centred in the ▼ whatever Steam's CSS does with its content */}
@@ -522,8 +524,10 @@ function overrideProps(props: any): Override | null {
   }
 
   const classes = classesOf(props.className);
-  const isSelector = classes.includes(appActionButtonClasses.StreamingSelector);
-  const isPlayButton = classes.includes(appActionButtonClasses.PlayButton);
+  const selectorClass = actionClass("StreamingSelector");
+  const playButtonClass = actionClass("PlayButton");
+  const isSelector = selectorClass !== "" && classes.includes(selectorClass);
+  const isPlayButton = playButtonClass !== "" && classes.includes(playButtonClass);
   if (!isSelector && !isPlayButton) {
     return null;
   }
@@ -643,8 +647,8 @@ interface Discovery {
 function discover(root: ParentNode): Discovery {
   const result: Discovery = { selector: false, playButton: false, patched: false, playBar: false };
   const targets: Array<["selector" | "playButton", string]> = [
-    ["playButton", appActionButtonClasses.PlayButton],
-    ["selector", appActionButtonClasses.StreamingSelector]
+    ["playButton", actionClass("PlayButton")],
+    ["selector", actionClass("StreamingSelector")]
   ];
   for (const [name, className] of targets) {
     const element = className ? root.querySelector(`.${CSS.escape(className)}:not(.${OWN_SELECTOR_CLASS})`) : null;
@@ -671,7 +675,8 @@ function discover(root: ParentNode): Discovery {
  */
 export function attachToGamePage(anchor: Element, appId: number, appName: string): () => void {
   currentGame = { appId, appName };
-  const root: ParentNode = anchor.closest(`.${CSS.escape(appDetailsClasses.InnerContainer)}`) ?? anchor.ownerDocument;
+  const container = classSelector(appDetailsClass("InnerContainer"));
+  const root: ParentNode = (container === null ? null : anchor.closest(container)) ?? anchor.ownerDocument;
   pageRoot = root;
   const started = Date.now();
   let last: Discovery | null = null;

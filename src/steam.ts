@@ -128,10 +128,17 @@ const RETURN_WINDOW_MS = 10000;
 let shortcutPageShown = false;
 let streamEndedAt = 0;
 
-/** Path of the main window, e.g. /routes/library/app/<appid>, when Steam exposes it. */
+/**
+ * Route of the main window, e.g. /library/app/<appid>, when Steam exposes it: from its router history
+ * (the ES-module Steam's window location is just /index.html), else from the window location
+ * (/routes/library/app/<appid> on stable SteamOS).
+ */
 function currentPath(): string {
   try {
-    return Router.WindowStore?.GamepadUIMainWindowInstance?.BrowserWindow?.location?.pathname ?? "";
+    const mainWindow = Router.WindowStore?.GamepadUIMainWindowInstance as
+      { m_history?: { location?: { pathname?: unknown } }; BrowserWindow?: Window } | undefined;
+    const fromHistory = mainWindow?.m_history?.location?.pathname;
+    return typeof fromHistory === "string" ? fromHistory : mainWindow?.BrowserWindow?.location?.pathname ?? "";
   } catch {
     return "";
   }

@@ -5,7 +5,7 @@
  * bar patch loses track.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { appActionButtonClasses, appDetailsClasses, playSectionClasses } from "@decky/ui";
+import { actionClass, appDetailsClass, classSelector, playSectionClass } from "./classes";
 import { callable } from "@decky/api";
 
 /** Tells whether a component type is patched by Moonbeam. */
@@ -87,7 +87,7 @@ function describeFibers(element: Element, isPatched: IsPatched): string[] {
     lines.push(`${i}: ${FIBER_KINDS[fiber.tag] ?? `tag${fiber.tag}`} ${typeName(fiber.elementType ?? fiber.type)}${className}` +
       `${patched ? " PATCHED" : ""} handlers=[${handlersOf(props).join(",")}] props=[${keys}]` +
       `${typeof props?.children === "function" ? " children=function" : ""}`);
-    if (typeof props?.className === "string" && props.className.split(/\s+/).includes(appDetailsClasses.InnerContainer)) {
+    if (typeof props?.className === "string" && appDetailsClass("InnerContainer") !== "" && props.className.split(/\s+/).includes(appDetailsClass("InnerContainer"))) {
       lines.push("(page content container reached)");
       break;
     }
@@ -105,20 +105,21 @@ export async function dumpGamePage(anchor: Element | null, appId: number, appNam
   dumped.add(appId);
 
   const doc = anchor.ownerDocument;
-  const root = anchor.closest(`.${appDetailsClasses.InnerContainer}`) ?? doc.body;
+  const container = classSelector(appDetailsClass("InnerContainer"));
+  const root = (container === null ? null : anchor.closest(container)) ?? doc.body;
   const sections = [
     `Moonbeam game page snapshot for ${appId} (${appName}), ${new Date().toISOString()}`,
-    `Steam classes: PlayButton=${appActionButtonClasses.PlayButton} StreamingSelector=${appActionButtonClasses.StreamingSelector} ` +
-    `ShowStreaming=${appActionButtonClasses.ShowStreaming} ShowingStreaming=${appActionButtonClasses.ShowingStreaming} Green=${appActionButtonClasses.Green} ` +
-    `PlayButtonContainer=${appActionButtonClasses.PlayButtonContainer} PlayBar=${playSectionClasses.PlayBar} ` +
-    `MenuButton=${playSectionClasses.MenuButton} InnerContainer=${appDetailsClasses.InnerContainer}`,
+    `Steam classes: PlayButton=${actionClass("PlayButton")} StreamingSelector=${actionClass("StreamingSelector")} ` +
+    `ShowStreaming=${actionClass("ShowStreaming")} ShowingStreaming=${actionClass("ShowingStreaming")} Green=${actionClass("Green")} ` +
+    `PlayButtonContainer=${actionClass("PlayButtonContainer")} PlayBar=${playSectionClass("PlayBar")} ` +
+    `MenuButton=${playSectionClass("MenuButton")} InnerContainer=${appDetailsClass("InnerContainer")}`,
     ""
   ];
 
   const targets: Array<[string, string | undefined]> = [
-    ["StreamingSelector", appActionButtonClasses.StreamingSelector],
-    ["PlayButton", appActionButtonClasses.PlayButton],
-    ["PlayButtonContainer", appActionButtonClasses.PlayButtonContainer]
+    ["StreamingSelector", actionClass("StreamingSelector")],
+    ["PlayButton", actionClass("PlayButton")],
+    ["PlayButtonContainer", actionClass("PlayButtonContainer")]
   ];
   for (const [name, className] of targets) {
     const element = className ? root.querySelector(`.${CSS.escape(className)}`) : null;

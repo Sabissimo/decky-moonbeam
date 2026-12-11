@@ -1,5 +1,6 @@
 /* Attaches Moonbeam to the library game page (route patch based on the approach used by MoonDeck). */
-import { afterPatch, appDetailsClasses, createReactTreePatcher, findInReactTree } from "@decky/ui";
+import { afterPatch, createReactTreePatcher, findInReactTree } from "@decky/ui";
+import { appDetailsClass } from "./classes";
 import { FC, ReactElement, useEffect, useRef } from "react";
 import { attachToGamePage, isPatchedType } from "./playbar";
 import { dumpGamePage } from "./debugdump";
@@ -70,7 +71,9 @@ export function patchGamePage(): () => void {
       }
     ], (_: Array<Record<string, unknown>>, ret?: ReactElement) => {
       type Parent = ReactElement<{ children: Array<ReactElement<{ id?: string; overview?: unknown; onShowLaunchingDetails?: unknown }>>; className: string }>;
-      const parent = findInReactTree(ret, (x: Parent) => Array.isArray(x?.props?.children) && x?.props?.className?.includes(appDetailsClasses.InnerContainer)) as Parent | undefined;
+      const containerClass = appDetailsClass("InnerContainer");
+      const parent = containerClass === "" ? undefined : findInReactTree(ret, (x: Parent) => Array.isArray(x?.props?.children) &&
+        typeof x?.props?.className === "string" && x.props.className.split(/\s+/).includes(containerClass)) as Parent | undefined;
       if (typeof parent !== "object" || appId === undefined || appName === undefined) {
         return ret;
       }

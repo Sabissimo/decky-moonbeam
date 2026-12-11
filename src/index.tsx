@@ -361,15 +361,35 @@ function watchCollection(): () => void {
   };
 }
 
+/**
+ * Starts one part of the plugin. A part that fails (e.g. Steam's UI changed under it) is logged and
+ * skipped, so the menu and the other parts keep working. Returns its cleanup function.
+ */
+function startSoftly(name: string, start: () => () => void): () => void {
+  let stop: () => void = () => undefined;
+  try {
+    stop = start();
+  } catch (error) {
+    console.error(`Moonbeam: ${name} is unavailable`, error);
+  }
+  return () => {
+    try {
+      stop();
+    } catch (error) {
+      console.error(`Moonbeam: failed to stop ${name}`, error);
+    }
+  };
+}
+
 export default definePlugin(() => {
-  const unwatchCollection = watchCollection();
+  const unwatchCollection = startSoftly("collection sync", watchCollection);
   loadState().catch((e) => console.error("Moonbeam: failed to load state", e));
-  const unpatchGamePage = patchGamePage();
-  const unwatchStreamEnd = watchStreamEnd();
+  const unpatchGamePage = startSoftly("game page", patchGamePage);
+  const unwatchStreamEnd = startSoftly("stream end watcher", watchStreamEnd);
 
   return {
     name: "Moonbeam",
-    titleView: <div className={staticClasses.Title}>Moonbeam</div>,
+    titleView: <div className={staticClasses?.Title}>Moonbeam</div>,
     content: <Content />,
     icon: <MoonbeamIcon />,
     onDismount() {
