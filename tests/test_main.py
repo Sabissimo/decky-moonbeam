@@ -78,6 +78,8 @@ class ParseTest(unittest.TestCase):
                                                  {"address": "203.0.113.5", "port": 47999}])
         self.assertTrue(hosts[0]["serverCert"].startswith("-----BEGIN CERTIFICATE-----\nSRV\n"))
         self.assertEqual(hosts[1]["apps"], [])
+        # Only visible apps with an id saved
+        self.assertEqual(hosts[0]["appIds"], {"Desktop": "1"})
         self.assertEqual(hosts[1]["addresses"], [])
 
     def test_backup_preferred(self):
@@ -347,6 +349,158 @@ class WakeOnLanTest(unittest.TestCase):
         self.assertEqual(len(packet), 102)
         self.assertEqual(packet[:6], b"\xff" * 6)
         self.assertEqual(packet[6:12], bytes.fromhex("001122334455"))
+
+
+def write_file(path: Path, text: str = "", executable: bool = True) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755 if executable else 0o644)
+    return path
+
+
+class ClientDetectionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.path = main.os.environ.get("PATH", "")
+        # No real binaries from the test machine
+        main.os.environ["PATH"] = str(self.tmp / "bin")
+        self.flatpak_installed = main.flatpak_installed
+        main.flatpak_installed = lambda home: (home / "flatpak-installed").exists()
+        self.real_find_on_path = main.find_on_path
+        main.find_on_path = lambda name, home: self.real_find_on_path(name, home) if (self.tmp / "bin").exists() else None
+
+    def tearDown(self):
+        main.os.environ["PATH"] = self.path
+        main.flatpak_installed = self.flatpak_installed
+        main.find_on_path = self.real_find_on_path
+        shutil.rmtree(self.tmp)
+
+    def test_version_key(self):
+        cases = [("pyrolight-v6.2.14-linux-x86_64.AppImage", (6, 2, 14), "6.2.14"),
+                 ("Moonlight-6.2.0-daily.209-x86_64.AppImage", (6, 2, 0, 209), "6.2.0"),
+                 ("Moonlight.AppImage", (), "")]
+        for name, key, text in cases:
+            with self.subTest(name=name):
+                self.assertEqual(main.version_key(name), key)
+                self.assertEqual(main.version_text(name), text)
+
+    def test_flavor(self):
+        cases = [("/home/deck/Downloads/pyrolight-v6.2.14-linux-x86_64.AppImage", "pyrolight"),
+                 ("/opt/Pyrolight/Pyrolight.AppImage", "pyrolight"),
+                 ("/home/deck/Applications/Moonlight-6.1.0-x86_64.AppImage", "moonlight"),
+                 ("/usr/bin/moonlight", "moonlight")]
+        for path, flavor in cases:
+            with self.subTest(path=path):
+                self.assertEqual(main.client_flavor(path), flavor)
+
+    def test_nothing_installed(self):
+        self.assertEqual(main.detect_clients(self.home), [])
+        self.assertEqual(main.resolve_clients("", self.home), ([], None))
+
+    def test_newest_pyrolight_appimage_wins(self):
+        write_file(self.home / "Downloads" / "pyrolight-v6.2.9-linux-x86_64.AppImage")
+        newest = write_file(self.home / "Applications" / "Pyrolight-v6.2.14-linux-x86_64.AppImage", executable=False)
+        write_file(self.home / "Downloads" / "pyrolight-notes.txt")
+        clients = main.detect_clients(self.home)
+        self.assertEqual(len(clients), 1)
+        self.assertEqual(clients[0], {
+            "kind": "appimage", "flavor": "pyrolight", "name": "Pyrolight", "version": "6.2.14",
+            "exe": str(newest), "startDir": str(newest.parent),
+            "conf": str(self.home / ".config" / main.CONF_SUBPATH), "source": "auto"})
+
+    def test_order(self):
+        (self.home / "flatpak-installed").touch()
+        moonlight = write_file(self.home / "Moonlight-6.1.0-x86_64.AppImage")
+        pyrolight = write_file(self.home / "AppImages" / "pyrolight-v6.2.14-linux-x86_64.AppImage")
+        native = write_file(self.tmp / "bin" / "moonlight")
+        clients = main.detect_clients(self.home)
+        self.assertEqual([(c["kind"], c["exe"]) for c in clients],
+                         [("appimage", str(pyrolight)), ("flatpak", main.FLATPAK_EXE),
+                          ("appimage", str(moonlight)), ("native", str(native))])
+        flatpak = clients[1]
+        self.assertEqual(flatpak["conf"], str(self.home / ".var" / "app" / main.FLATPAK_ID / "config" / main.CONF_SUBPATH))
+        self.assertEqual(flatpak["startDir"], "")
+
+    def test_manual_path(self):
+        (self.home / "flatpak-installed").touch()
+        custom = write_file(self.home / "games" / "pyrolight")
+        cases = [
+            ("~/games/pyrolight", ["native", "flatpak"], None),
+            (str(custom), ["native", "flatpak"], None),
+            ("com.moonlight_stream.Moonlight", ["flatpak"], None),
+            ("~/missing.AppImage", ["flatpak"], "Client not found"),
+            ("games/pyrolight", ["flatpak"], "must be absolute"),
+        ]
+        for manual, kinds, error in cases:
+            with self.subTest(manual=manual):
+                clients, message = main.resolve_clients(manual, self.home)
+                self.assertEqual([c["kind"] for c in clients], kinds)
+                if error is None:
+                    self.assertIsNone(message)
+                    self.assertEqual(clients[0]["source"], "manual")
+                else:
+                    self.assertIn(error, message)
+
+    def test_list_command(self):
+        appimage = main.make_client(Path("/home/deck/Downloads/pyrolight-v6.2.14-linux-x86_64.AppImage"),
+                                    "appimage", self.home)
+        flatpak = main.make_client(Path(main.FLATPAK_EXE), "flatpak", self.home)
+        cases = [(None, ["flatpak", "run", "--env=QT_QPA_PLATFORM=offscreen", "--command=moonlight",
+                         main.FLATPAK_ID, "list", "PC"]),
+                 (flatpak, ["flatpak", "run", "--env=QT_QPA_PLATFORM=offscreen", "--command=moonlight",
+                            main.FLATPAK_ID, "list", "PC"]),
+                 (appimage, [appimage["exe"], "list", "PC"])]
+        for client, command in cases:
+            with self.subTest(client=client and client["kind"]):
+                self.assertEqual(main.list_command(client, "PC"), command)
+
+    def test_ensure_executable(self):
+        appimage = write_file(self.home / "Downloads" / "pyrolight.AppImage", executable=False)
+        main.ensure_executable(str(appimage))
+        self.assertTrue(main.os.access(appimage, main.os.X_OK))
+
+    def test_list_through_appimage(self):
+        """The AppImage runs offscreen as the user and prints one app per line."""
+        script = write_file(self.home / "Downloads" / "pyrolight-v1.0.AppImage",
+                            "#!/bin/sh\necho \"$QT_QPA_PLATFORM $1 $2\"\necho 'ELDEN RING'\n", executable=False)
+        client = main.make_client(script, "appimage", self.home)
+        import asyncio
+        self.assertEqual(asyncio.run(main.moonlight_list("PC", client)), ["offscreen list PC", "ELDEN RING"])
+
+    def test_state_uses_client_config(self):
+        """A leftover Flatpak config is ignored when an AppImage client is in use."""
+        flatpak_conf = self.home / ".var" / "app" / main.FLATPAK_ID / "config" / main.CONF_SUBPATH
+        write_file(flatpak_conf, "[hosts]\n1\\hostname=OLD-PC\nsize=1\n")
+        write_file(self.home / ".config" / main.CONF_SUBPATH,
+                   "[hosts]\n1\\apps\\1\\id=42\n1\\apps\\1\\name=Dead Cells\n1\\apps\\size=1\n1\\hostname=PC\nsize=1\n")
+        decky.DECKY_USER_HOME = str(self.home)
+        plugin = main.Plugin()
+        plugin.settings_path = self.tmp / "settings" / "settings.json"
+        import asyncio
+        try:
+            # No client: the first config found, as before
+            state = asyncio.run(plugin.get_state())
+            self.assertIsNone(state["client"])
+            self.assertEqual([h["name"] for h in state["hosts"]], ["OLD-PC"])
+
+            write_file(self.home / "Downloads" / "pyrolight-v6.2.14-linux-x86_64.AppImage")
+            state = asyncio.run(plugin.get_state())
+            self.assertEqual(state["client"]["name"], "Pyrolight")
+            self.assertEqual(state["hosts"], [{"name": "PC", "uuid": "", "apps": ["Dead Cells"],
+                                               "appIds": {"Dead Cells": "42"}, "canWake": False}])
+
+            # Ids from a direct refresh win
+            asyncio.run(plugin.set_settings({"appIdCache": {"PC": {"Dead Cells": "7"}}}))
+            self.assertEqual(asyncio.run(plugin.get_state())["hosts"][0]["appIds"], {"Dead Cells": "7"})
+
+            asyncio.run(plugin.set_settings({"clientPath": "~/nothing/here"}))
+            state = asyncio.run(plugin.get_state())
+            self.assertEqual(state["client"]["name"], "Pyrolight")
+            self.assertIn("Client not found", state["clientError"])
+        finally:
+            del decky.DECKY_USER_HOME
 
 
 class SaveDebugTest(unittest.TestCase):

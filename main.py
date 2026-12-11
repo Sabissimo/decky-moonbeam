@@ -51,6 +51,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "replaceSteamStream": False,
     # Detailed log lines and game page snapshots for troubleshooting
     "debugLog": False,
+    # Host app ids from the last direct refresh per host ({host: {app name: id}}), for Pyrolight's --app-id
+    "appIdCache": {},
+    # Moonlight client to use instead of the detected one (AppImage or binary path, ~ allowed)
+    "clientPath": "",
 }
 
 
@@ -124,11 +128,15 @@ def parse_moonlight_conf(text: str) -> list[dict[str, Any]]:
                 continue
 
             apps = []
+            app_ids = {}
             for j in range(1, int(data.get(f"{i}\\apps\\size", "0") or 0) + 1):
                 app_name = data.get(f"{i}\\apps\\{j}\\name")
                 hidden = data.get(f"{i}\\apps\\{j}\\hidden", "false").strip() == "true"
                 if app_name is not None and not hidden:
                     apps.append(qt_unescape(app_name))
+                    app_id = value(f"{i}\\apps\\{j}\\id")
+                    if app_id.isdigit():
+                        app_ids[apps[-1]] = app_id
 
             addresses = []
             for kind in ("manual", "local", "remote", "ipv6"):
@@ -142,7 +150,8 @@ def parse_moonlight_conf(text: str) -> list[dict[str, Any]]:
                           "addresses": addresses,
                           "serverCert": value(f"{i}\\srvcert"),
                           "mac": value(f"{i}\\mac"),
-                          "apps": apps})
+                          "apps": apps,
+                          "appIds": app_ids})
         if hosts:
             return hosts
     return []
@@ -242,7 +251,13 @@ def _pem_to_der(pem: str) -> Optional[bytes]:
 def fetch_app_list_direct(address: str, port: int, identity: dict[str, str], server_cert_pem: str,
                           work_dir: Path) -> list[str]:
     """Fetches the app list from the host over HTTPS with Moonlight's client certificate."""
-    return parse_app_list(host_request(address, port, identity, server_cert_pem, work_dir, "/applist"))
+    return [title for title, _ in fetch_app_entries_direct(address, port, identity, server_cert_pem, work_dir)]
+
+
+def fetch_app_entries_direct(address: str, port: int, identity: dict[str, str], server_cert_pem: str,
+                             work_dir: Path) -> list[tuple[str, str]]:
+    """(title, id) of the host's apps, fetched like fetch_app_list_direct."""
+    return parse_app_entries(host_request(address, port, identity, server_cert_pem, work_dir, "/applist"))
 
 
 def host_request(address: str, port: int, identity: dict[str, str], server_cert_pem: str, work_dir: Path,
@@ -493,24 +508,166 @@ def user_home() -> Path:
     return Path(getattr(decky, "DECKY_USER_HOME", None) or Path.home())
 
 
+def flatpak_conf_path(home: Path) -> Path:
+    return home / ".var" / "app" / FLATPAK_ID / "config" / CONF_SUBPATH
+
+
+def native_conf_path(home: Path) -> Path:
+    """Where Moonlight and its forks keep their config outside of a Flatpak."""
+    return home / ".config" / CONF_SUBPATH
+
+
 def moonlight_conf_paths() -> list[Path]:
+    """Config locations tried when no Moonlight client is found."""
     home = user_home()
-    return [home / ".var" / "app" / FLATPAK_ID / "config" / CONF_SUBPATH,
-            home / ".config" / CONF_SUBPATH]
+    return [flatpak_conf_path(home), native_conf_path(home)]
 
 
-def read_moonlight_conf() -> Optional[str]:
-    for path in moonlight_conf_paths():
-        if path.is_file():
-            try:
-                return path.read_text(encoding="utf-8", errors="replace")
-            except Exception:
-                decky.logger.exception(f"Failed to read {path}")
+# ---------------------------------------------------------------------------
+# Moonlight clients: Flatpak Moonlight, Pyrolight/Moonlight AppImages, native binaries
+# ---------------------------------------------------------------------------
+
+FLATPAK_EXE = "/usr/bin/flatpak"
+KIND_FLATPAK, KIND_APPIMAGE, KIND_NATIVE = "flatpak", "appimage", "native"
+FLAVOR_MOONLIGHT, FLAVOR_PYROLIGHT = "moonlight", "pyrolight"
+# Folders (relative to the user's home) searched for AppImages, in this order
+APPIMAGE_DIRS = ("Downloads", "Applications", "AppImages", ".local/bin", "")
+APPIMAGE_SUFFIX = ".appimage"
+# Architecture names in file names, not part of the version
+ARCH_PATTERN = re.compile(r"x86[_-]64|aarch64|arm64|amd64|i[36]86", re.IGNORECASE)
+
+
+def client_flavor(path: str) -> str:
+    """Pyrolight (a Moonlight fork with extra launch options) or Moonlight, from the file name."""
+    return FLAVOR_PYROLIGHT if FLAVOR_PYROLIGHT in Path(path).name.lower() else FLAVOR_MOONLIGHT
+
+
+def version_key(file_name: str) -> tuple[int, ...]:
+    """Numbers in a file name like pyrolight-v6.2.14-linux-x86_64.AppImage, for finding the newest."""
+    return tuple(int(number) for number in re.findall(r"\d+", ARCH_PATTERN.sub("", file_name)))
+
+
+def version_text(file_name: str) -> str:
+    match = re.search(r"\d+(?:\.\d+)+", ARCH_PATTERN.sub("", file_name))
+    return match.group(0) if match else ""
+
+
+def flatpak_installed(home: Path) -> bool:
+    """Whether Moonlight's Flatpak is installed, for the user or system-wide."""
+    return any((base / "app" / FLATPAK_ID / "current").exists()
+               for base in (home / ".local" / "share" / "flatpak", Path("/var/lib/flatpak")))
+
+
+def find_appimages(home: Path, flavor: str) -> list[Path]:
+    """The flavor's AppImages in the usual folders, newest version first."""
+    found: dict[Path, Path] = {}
+    for folder in APPIMAGE_DIRS:
+        directory = home / folder if folder else home
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name.lower()
+            if name.startswith(flavor) and name.endswith(APPIMAGE_SUFFIX) and entry.is_file():
+                found.setdefault(entry.resolve(), entry)
+
+    def newest(path: Path) -> tuple[tuple[int, ...], float]:
+        try:
+            modified = path.stat().st_mtime
+        except OSError:
+            modified = 0.0
+        return version_key(path.name), modified
+
+    return sorted(found.values(), key=newest, reverse=True)
+
+
+def find_on_path(name: str, home: Path) -> Optional[Path]:
+    """A native binary on PATH (Decky's PATH may be short: ~/.local/bin and /usr/local/bin are added)."""
+    folders = os.environ.get("PATH", "").split(os.pathsep) + [str(home / ".local" / "bin"), "/usr/local/bin", "/usr/bin"]
+    for folder in dict.fromkeys(folder for folder in folders if folder):
+        candidate = Path(folder) / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
     return None
 
 
-def read_moonlight_hosts() -> list[dict[str, Any]]:
-    text = read_moonlight_conf()
+def make_client(path: Path, kind: str, home: Path, source: str = "auto") -> dict[str, Any]:
+    """Describes a client: how to start it and where its config is."""
+    flavor = client_flavor(str(path)) if kind != KIND_FLATPAK else FLAVOR_MOONLIGHT
+    is_flatpak = kind == KIND_FLATPAK
+    return {"kind": kind,
+            "flavor": flavor,
+            "name": "Pyrolight" if flavor == FLAVOR_PYROLIGHT else "Moonlight",
+            "version": "" if is_flatpak else version_text(path.name),
+            "exe": FLATPAK_EXE if is_flatpak else str(path),
+            "startDir": "" if is_flatpak else str(path.parent),
+            "conf": str(flatpak_conf_path(home) if is_flatpak else native_conf_path(home)),
+            "source": source}
+
+
+def manual_client(manual_path: str, home: Path) -> dict[str, Any]:
+    """The client at the path set in the menu (~ is the user's home). Raises if it can't be used."""
+    raw = manual_path.strip()
+    path = home / raw[2:] if raw.startswith("~/") else Path(raw)
+    if raw in (FLATPAK_ID, FLATPAK_EXE):
+        return make_client(Path(FLATPAK_EXE), KIND_FLATPAK, home, "manual")
+    if not path.is_absolute():
+        raise ValueError(f"Client path must be absolute: {raw}")
+    if not path.is_file():
+        raise FileNotFoundError(f"Client not found: {path}")
+    kind = KIND_APPIMAGE if path.name.lower().endswith(APPIMAGE_SUFFIX) else KIND_NATIVE
+    return make_client(path, kind, home, "manual")
+
+
+def detect_clients(home: Path) -> list[dict[str, Any]]:
+    """Installed clients, best first: Pyrolight, Flatpak Moonlight, then other Moonlight builds."""
+    clients = [make_client(path, KIND_APPIMAGE, home) for path in find_appimages(home, FLAVOR_PYROLIGHT)[:1]]
+    native = find_on_path(FLAVOR_PYROLIGHT, home)
+    if native is not None:
+        clients.append(make_client(native, KIND_NATIVE, home))
+    if flatpak_installed(home):
+        clients.append(make_client(Path(FLATPAK_EXE), KIND_FLATPAK, home))
+    clients += [make_client(path, KIND_APPIMAGE, home) for path in find_appimages(home, FLAVOR_MOONLIGHT)[:1]]
+    native = find_on_path(FLAVOR_MOONLIGHT, home)
+    if native is not None:
+        clients.append(make_client(native, KIND_NATIVE, home))
+    return clients
+
+
+def resolve_clients(manual_path: str, home: Path) -> tuple[list[dict[str, Any]], Optional[str]]:
+    """Clients to choose from, the one to use first (a valid manual path beats detection), and the manual path's error."""
+    clients = detect_clients(home)
+    if not manual_path.strip():
+        return clients, None
+    try:
+        chosen = manual_client(manual_path, home)
+    except (OSError, ValueError) as err:
+        return clients, str(err)
+    return [chosen] + [client for client in clients if client["exe"] != chosen["exe"]], None
+
+
+def ensure_executable(path: str) -> None:
+    """AppImages downloaded by a browser are often not executable, so Steam couldn't start them."""
+    mode = os.stat(path).st_mode
+    if not mode & 0o100:
+        os.chmod(path, mode | 0o100)
+        decky.logger.info(f"Made {path} executable")
+
+
+def read_moonlight_conf(path: Optional[Path] = None) -> Optional[str]:
+    """The client's config, or (without a known client) the first Moonlight config found."""
+    for candidate in [path] if path is not None else moonlight_conf_paths():
+        if candidate.is_file():
+            try:
+                return candidate.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                decky.logger.exception(f"Failed to read {candidate}")
+    return None
+
+
+def read_moonlight_hosts(path: Optional[Path] = None) -> list[dict[str, Any]]:
+    text = read_moonlight_conf(path)
     if text is None:
         return []
     try:
@@ -524,19 +681,44 @@ def user_env() -> dict[str, str]:
     env = os.environ.copy()
     # Decky's bundled libraries break system binaries
     env.pop("LD_LIBRARY_PATH", None)
-    env["HOME"] = str(user_home())
-    runtime_dir = f"/run/user/{os.getuid()}"
+    home = user_home()
+    env["HOME"] = str(home)
+    # The user's runtime dir, also when the backend runs as root
+    try:
+        uid = home.stat().st_uid
+    except OSError:
+        uid = os.getuid()
+    runtime_dir = f"/run/user/{uid}"
     if os.path.isdir(runtime_dir):
         env.setdefault("XDG_RUNTIME_DIR", runtime_dir)
         env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime_dir}/bus")
     return env
 
 
-async def moonlight_list(host: str) -> list[str]:
+def user_subprocess_options() -> dict[str, Any]:
+    """Runs client commands as the user: Decky runs backends as root when a plugin asks for it."""
+    user = getattr(decky, "DECKY_USER", None)
+    if os.getuid() == 0 and user and user != "root":
+        return {"user": user}
+    return {}
+
+
+def list_command(client: Optional[dict[str, Any]], host: str) -> list[str]:
+    """The command printing the host's apps, one per line."""
+    if client is None or client["kind"] == KIND_FLATPAK:
+        return ["flatpak", "run", "--env=QT_QPA_PLATFORM=offscreen", "--command=moonlight", FLATPAK_ID, "list", host]
+    return [client["exe"], "list", host]
+
+
+async def moonlight_list(host: str, client: Optional[dict[str, Any]] = None) -> list[str]:
+    if client is not None and client["kind"] != KIND_FLATPAK:
+        ensure_executable(client["exe"])
+    env = user_env()
+    # No window: the client only prints the list
+    env["QT_QPA_PLATFORM"] = "offscreen"
     proc = await asyncio.create_subprocess_exec(
-        "flatpak", "run", "--env=QT_QPA_PLATFORM=offscreen", "--command=moonlight",
-        FLATPAK_ID, "list", host,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=user_env())
+        *list_command(client, host),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env, **user_subprocess_options())
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=LIST_TIMEOUT)
     except asyncio.TimeoutError:
@@ -570,19 +752,37 @@ class Plugin:
         self.settings_path.parent.mkdir(parents=True, exist_ok=True)
         self.settings_path.write_text(json.dumps(settings, indent=2))
 
+    def _clients(self, settings: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
+        """Clients found, the one in use first, and the error of the client path set in the menu."""
+        return resolve_clients(settings.get("clientPath") or "", user_home())
+
+    def _client(self, settings: dict[str, Any]) -> Optional[dict[str, Any]]:
+        clients, _ = self._clients(settings)
+        return clients[0] if clients else None
+
+    def _conf_path(self, settings: dict[str, Any]) -> Optional[Path]:
+        """The config of the client in use; without a client, the first Moonlight config found."""
+        client = self._client(settings)
+        return Path(client["conf"]) if client is not None else None
+
     def _hosts(self, settings: dict[str, Any]) -> list[dict[str, Any]]:
         """Hosts known by Moonlight, with app lists replaced by newer refreshed ones."""
-        hosts = read_moonlight_hosts()
+        hosts = read_moonlight_hosts(self._conf_path(settings))
         for host in hosts:
             cached = settings["appCache"].get(host["name"])
             if cached is not None:
                 host["apps"] = cached
+            # Ids the host reported directly are newer than the ones in the config
+            host["appIds"] = {**host["appIds"], **settings["appIdCache"].get(host["name"], {})}
         return [{"name": host["name"], "uuid": host["uuid"], "apps": host["apps"],
+                 "appIds": {app: app_id for app, app_id in host["appIds"].items() if app in host["apps"]},
                  "canWake": parse_mac(host.get("mac", "")) is not None} for host in hosts]
 
     async def get_state(self) -> dict[str, Any]:
         settings = self._read_settings()
-        return {"settings": settings, "hosts": self._hosts(settings)}
+        clients, client_error = self._clients(settings)
+        return {"settings": settings, "hosts": self._hosts(settings),
+                "client": clients[0] if clients else None, "clients": clients, "clientError": client_error}
 
     async def set_settings(self, update: dict[str, Any]) -> None:
         settings = self._read_settings()
@@ -614,13 +814,13 @@ class Plugin:
                     return True
             return False
 
-        hosts = read_moonlight_hosts()
+        hosts = read_moonlight_hosts(self._conf_path(settings))
         results = await asyncio.gather(*(check(host) for host in hosts))
         return {host["name"]: online for host, online in zip(hosts, results)}
 
     async def _direct(self, host_name: str, manual_address: str, action, *args) -> Any:
         """Runs a direct request (action(address, port, identity, server cert, work dir, *args)) at the host's addresses."""
-        text = read_moonlight_conf()
+        text = read_moonlight_conf(self._conf_path(self._read_settings()))
         if text is None:
             raise RuntimeError("Moonlight config not found")
 
@@ -647,8 +847,8 @@ class Plugin:
                 errors.append(f"{entry['address']}: {err}")
         raise RuntimeError("; ".join(errors))
 
-    async def _fetch_direct(self, host_name: str, manual_address: str) -> list[str]:
-        return await self._direct(host_name, manual_address, fetch_app_list_direct)
+    async def _fetch_direct(self, host_name: str, manual_address: str) -> list[tuple[str, str]]:
+        return await self._direct(host_name, manual_address, fetch_app_entries_direct)
 
     def _manual_address(self, settings: dict[str, Any], host_name: str) -> str:
         # The address in the menu belongs to the preferred PC
@@ -656,12 +856,12 @@ class Plugin:
 
     async def wake_host(self, host_name: str) -> dict[str, Any]:
         """Sends Wake-on-LAN packets to the PC (its MAC address as saved by Moonlight)."""
-        host = next((h for h in read_moonlight_hosts() if h["name"] == host_name), None)
+        settings = self._read_settings()
+        host = next((h for h in read_moonlight_hosts(self._conf_path(settings)) if h["name"] == host_name), None)
         mac = parse_mac(host.get("mac", "")) if host else None
         if host is None or mac is None:
             return {"ok": False, "error": "Moonlight doesn't know the PC's network address (MAC) yet; "
                                           "connect to it once in Moonlight"}
-        settings = self._read_settings()
         addresses = [entry["address"] for entry in self._host_addresses(host, self._manual_address(settings, host_name))]
         try:
             await asyncio.to_thread(send_wake_on_lan, mac, addresses)
@@ -687,10 +887,11 @@ class Plugin:
         settings = self._read_settings()
         errors = []
         apps: Optional[list[str]] = None
+        app_ids: Optional[dict[str, str]] = None
         source = "saved"
 
         try:
-            apps = await moonlight_list(host)
+            apps = await moonlight_list(host, self._client(settings))
             source = "moonlight"
         except Exception as err:
             decky.logger.warning(f"moonlight list failed: {err}")
@@ -698,7 +899,9 @@ class Plugin:
 
         if apps is None:
             try:
-                apps = await self._fetch_direct(host, self._manual_address(settings, host))
+                entries = await self._fetch_direct(host, self._manual_address(settings, host))
+                apps = [title for title, _ in entries]
+                app_ids = {title: app_id for title, app_id in entries if app_id.isdigit()}
                 source = "host"
             except Exception as err:
                 decky.logger.warning(f"Direct app list failed: {err}")
@@ -708,6 +911,11 @@ class Plugin:
             # Read again: other hosts may have been refreshed meanwhile
             settings = self._read_settings()
             settings["appCache"][host] = apps
+            if app_ids is not None:
+                settings["appIdCache"][host] = app_ids
+            else:
+                # The client saved the list with its ids in its config
+                settings["appIdCache"].pop(host, None)
             self._write_settings(settings)
 
         hosts = self._hosts(settings)
@@ -719,8 +927,8 @@ class Plugin:
     async def scan_hosts(self) -> list[dict[str, Any]]:
         """Finds hosts on the network and tells which of them are paired with Moonlight."""
         found = await asyncio.to_thread(discover_hosts)
-        paired = {host["uuid"]: host["name"] for host in read_moonlight_hosts() if host["uuid"]}
         settings = self._read_settings()
+        paired = {host["uuid"]: host["name"] for host in read_moonlight_hosts(self._conf_path(settings)) if host["uuid"]}
 
         async def describe(entry: dict[str, Any]) -> dict[str, Any]:
             info = {"name": entry["instance"], "uuid": ""}
