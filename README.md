@@ -1,6 +1,6 @@
 # <img src="assets/icon.svg" width="40" align="top" alt=""> Moonbeam
 
-Moonbeam is a [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that puts a **Moonbeam** button right into the Steam Deck's game pages: stream a game from your PC with [Moonlight](https://moonlight-stream.org/), straight into the matching app of your [Sunshine](https://github.com/LizardByte/Sunshine), [Apollo](https://github.com/ClassicOldSong/Apollo) or Vibepollo host, from the same Play button and ▼ menu you use for Steam's own streaming.
+Moonbeam is a [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that puts a **Moonbeam** button right into the Steam Deck's game pages: stream a game from your PC with [Moonlight](https://moonlight-stream.org/) (or a Moonlight fork such as Pyrolight), straight into the matching app of your [Sunshine](https://github.com/LizardByte/Sunshine), [Apollo](https://github.com/ClassicOldSong/Apollo) or Vibepollo host, from the same Play button and ▼ menu you use for Steam's own streaming.
 
 Nothing extra runs on the PC. Moonbeam only talks to the streaming host and reuses the pairing your Moonlight already has.
 
@@ -10,6 +10,7 @@ Nothing extra runs on the PC. Moonbeam only talks to the streaming host and reus
 - [Quick start](#quick-start)
 - [Streaming from the game page](#streaming-from-the-game-page)
 - [Plugin menu](#plugin-menu)
+- [Moonlight clients](#moonlight-clients)
 - [Setting up the host](#setting-up-the-host)
 - [How it works](#how-it-works)
 - [Troubleshooting](#troubleshooting)
@@ -27,12 +28,18 @@ Nothing extra runs on the PC. Moonbeam only talks to the streaming host and reus
 - **Network scan** for Sunshine/Apollo/Vibepollo PCs, showing which are paired.
 - **Optional quit on exit:** close the game on the PC when the stream ends.
 - **Wake and shut down PCs** from the Quick Access menu.
+- **Any Moonlight build:** Flatpak Moonlight, a Pyrolight or Moonlight AppImage, an installed binary, or a path you set (see [Moonlight clients](#moonlight-clients)).
+- **Stable SteamOS and SteamOS 3.10's new Steam UI** with the same build.
 
 ## Requirements
 
-- A Steam Deck (or another SteamOS device) with [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader).
-- Moonlight from Flatpak (`com.moonlight_stream.Moonlight`, the version in the Discover store).
-- A PC running Sunshine, Apollo or Vibepollo, **paired with Moonlight on the Deck**.
+- A Steam Deck, Steam Machine or another SteamOS device with [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader): stable SteamOS with Decky 3, or SteamOS 3.10 (the new ES-module Steam UI) with Decky 4.
+- A Moonlight client, one of:
+  - Moonlight from Flatpak (`com.moonlight_stream.Moonlight`, the version in the Discover store);
+  - a **Pyrolight** or Moonlight **AppImage** in `~/Downloads`, `~/Applications`, `~/AppImages`, `~/.local/bin` or your home folder;
+  - `pyrolight` or `moonlight` installed on the system (on `PATH`);
+  - any of these at a path you enter in the plugin menu.
+- A PC running Sunshine, Apollo or Vibepollo, **paired with that Moonlight client on the device**.
 - Each game you want to stream added as an app on the host, **named like the game in Steam** (see [Adding games](#adding-games)).
 - The PC reachable from the Deck (same network). Steam on the PC is optional: when it runs, Steam's own streaming shows up next to Moonbeam.
 
@@ -46,8 +53,8 @@ Nothing extra runs on the PC. Moonbeam only talks to the streaming host and reus
 
 ## Quick start
 
-1. Open Moonlight on the Deck, pair it with your PC and open the PC's app list once, so Moonlight saves it.
-2. Open the Quick Access menu (**…**) → Decky → **Moonbeam**. The menu shows your PC(s) and how many apps they know.
+1. Open Moonlight (or Pyrolight) on the Deck, pair it with your PC and open the PC's app list once, so it saves it.
+2. Open the Quick Access menu (**…**) → Decky → **Moonbeam**. The menu shows your PC(s), how many apps they know and, under **Client**, which Moonlight client Moonbeam uses.
 3. Open a game that is also an app on the PC, press **▼** next to Play and choose **Moonbeam from: ‹PC›**.
 4. The big button now says **Moonbeam**. Press it to stream.
 
@@ -101,7 +108,32 @@ For example, with GAMING-PC and LAPTOP online and both having the game:
 | **Replace Steam's stream** | Shows **Moonbeam from: ‹PC›** instead of Steam's **Stream from: ‹PC›** for PCs that have the game (see [The ▼ menu](#the--menu)). |
 | **Debug logging** | Writes detailed log lines and snapshots of game pages to `~/homebrew/logs/Moonbeam/`. Leave it off unless troubleshooting. |
 | **Power** | Each PC's status (checked every 10 seconds while the menu is open), with **Wake** while it's offline and **Shut down** while it's online (only for PCs whose app list has the **Shut down** app). See [Waking and shutting down PCs](#waking-and-shutting-down-pcs). |
+| **Client** | The Moonlight client Moonbeam uses (e.g. *Pyrolight 6.2.14 (AppImage)* or *Moonlight (Flatpak)*), its path, and other clients found. See [Moonlight clients](#moonlight-clients). |
+| **Client path (optional)** | A Moonlight or Pyrolight AppImage or binary to use instead of the detected one, e.g. `~/Applications/pyrolight.AppImage`. Leave empty to detect. `com.moonlight_stream.Moonlight` picks the Flatpak. |
 | **Scan for PCs** | Looks for Sunshine/Apollo/Vibepollo PCs on the network (about 3 seconds) and shows whether each is paired with Moonlight. Unpaired PCs must be paired in Moonlight first. |
+
+## Moonlight clients
+
+Moonbeam uses one Moonlight client for everything: its paired PCs, app lists and client certificate, refreshing app lists, and streaming. It picks, in this order:
+
+1. the **Client path** set in the plugin menu (when the file exists);
+2. the newest **Pyrolight AppImage** (`pyrolight*.AppImage`, any case) in `~/Downloads`, `~/Applications`, `~/AppImages`, `~/.local/bin` or `~`, by the version in its file name (then the newest file);
+3. `pyrolight` on `PATH`;
+4. **Flatpak Moonlight** (`com.moonlight_stream.Moonlight`, installed for the user or system-wide);
+5. the newest **Moonlight AppImage** (`Moonlight*.AppImage`) in the same folders;
+6. `moonlight` on `PATH`.
+
+With none found, Moonbeam behaves as before clients were detected: it reads whichever Moonlight config exists and streams through the Flatpak.
+
+| Client | Config Moonbeam reads | Shortcut runs |
+| --- | --- | --- |
+| Flatpak Moonlight | `~/.var/app/com.moonlight_stream.Moonlight/config/Moonlight Game Streaming Project/Moonlight.conf` | `/usr/bin/flatpak run com.moonlight_stream.Moonlight [--quit-after] stream "<PC>" "<App>"` |
+| Pyrolight (AppImage or binary) | `~/.config/Moonlight Game Streaming Project/Moonlight.conf` | `"<client>" [--quit-after] stream "<PC>" "<App>" --app-id <id>` |
+| Moonlight AppImage or binary | `~/.config/Moonlight Game Streaming Project/Moonlight.conf` | `"<client>" [--quit-after] stream "<PC>" "<App>"` |
+
+- **Pyrolight** gets the host's app id (`--app-id`, from its config or the last direct refresh) besides the name, so it starts exactly that app even if names repeat. Without a known id, the name is used.
+- An AppImage is made executable if it isn't (browsers save downloads without the executable bit). AppImages need FUSE, which SteamOS has.
+- A config left behind by another client (e.g. the Flatpak's after switching to Pyrolight) is ignored: only the client in use counts. Pair the PC in the client Moonbeam uses.
 
 ## Setting up the host
 
@@ -216,9 +248,9 @@ The **Shut down** app is in the PC's app list like any other; it doesn't match a
 
 ### App lists
 
-- Moonbeam reads the paired PCs and their app lists from Moonlight's config (`~/.var/app/com.moonlight_stream.Moonlight/config/Moonlight Game Streaming Project/Moonlight.conf`), so they're there instantly, even offline.
+- Moonbeam reads the paired PCs and their app lists from the client's config (see [Moonlight clients](#moonlight-clients)), so they're there instantly, even offline.
 - **Refresh app list from PC** tries, in order:
-  1. `moonlight list <PC>` through the Flatpak;
+  1. `<client> list <PC>` (`flatpak run … moonlight list <PC>` for the Flatpak), without a window, as the device's user;
   2. asking the PC directly, like Moonlight does: `http://<PC>:47989/serverinfo` for the HTTPS port, then `/applist` over HTTPS with Moonlight's own client certificate, checking that the PC's certificate is the one Moonlight paired with. The **PC address** is tried first, then addresses found by **Scan for PCs**, then those saved by Moonlight;
   3. the last saved list.
 
@@ -226,7 +258,11 @@ The **Shut down** app is in the PC's app list like any other; it doesn't match a
 
 ### Launching
 
-Moonbeam starts one hidden non-Steam shortcut (`/usr/bin/flatpak`) with the launch options `run com.moonlight_stream.Moonlight stream "<PC>" "<App>"` (plus `--quit-after` when enabled), so Moonlight runs in Game Mode like any game, and Steam shows the game's name while streaming. When the stream ends, Steam would leave you on that shortcut's bare page; Moonbeam goes back to the game's own page instead.
+Moonbeam starts one hidden non-Steam shortcut that runs the client: `/usr/bin/flatpak` with the launch options `run com.moonlight_stream.Moonlight stream "<PC>" "<App>"` for the Flatpak, or the AppImage/binary itself (start folder: its folder) with `stream "<PC>" "<App>"` (and `--app-id <id>` for Pyrolight); plus `--quit-after` when enabled. Moonlight runs in Game Mode like any game, and Steam shows the game's name while streaming. When the client changes, the same shortcut is pointed at the new one. When the stream ends, Steam would leave you on that shortcut's bare page; Moonbeam goes back to the game's own page instead.
+
+### Steam versions
+
+Moonbeam uses Decky's UI library as the loader provides it, so the same build runs on stable SteamOS (Decky 3) and on SteamOS 3.10's ES-module Steam (Decky 4). Steam's class names are looked up softly: if a Steam update hides one, Moonbeam leaves that part of the page alone instead of breaking it, and the game page, stream-end handling and collections start independently, so one failing doesn't take the others (or the menu) down.
 
 ### Game page
 
@@ -254,7 +290,11 @@ Moonbeam starts one hidden non-Steam shortcut (`/usr/bin/flatpak`) with the laun
 | Problem | What to try |
 | --- | --- |
 | The menu shows **Backend error** | Moonbeam's backend didn't answer. Press **Retry**; if it keeps failing, check the log in `~/homebrew/logs/Moonbeam/`. |
-| **No paired PC** | Pair the PC in Moonlight (Flatpak), open its app list once, then press **Reload**. |
+| **No paired PC** | Pair the PC in the client shown under **Client** (Moonlight, Pyrolight, ...), open its app list once, then press **Reload**. Pairing another client doesn't help: each keeps its own config. |
+| **No Moonlight client found** | Install Moonlight from Discover, or put a Pyrolight/Moonlight AppImage in `~/Downloads` or `~/Applications`, or enter its path in **Client path**. |
+| Wrong client used | Enter the one you want in **Client path** (e.g. `~/Downloads/pyrolight-v6.2.14-linux-x86_64.AppImage`, or `com.moonlight_stream.Moonlight` for the Flatpak). The newest AppImage by version wins otherwise. |
+| "Client not found" under **Client** | The **Client path** doesn't point at a file (it must be absolute or start with `~/`). Moonbeam uses the detected client meanwhile. |
+| Streaming starts nothing with an AppImage | Start the AppImage once from Desktop Mode or as a non-Steam game to see its error; check that FUSE works (`ls /dev/fuse`). With **Debug logging** on, the log shows the launch options used. |
 | No ▼ next to Play | Neither Steam nor Moonbeam reaches a PC with the game: it's off or asleep, the game's name doesn't match an app, or the PC's addresses don't work (try **Scan for PCs** or set **PC address**). Moonbeam checks again every 30 seconds while the page is open. |
 | ▼ shows only Steam's menu | The game's name doesn't match a host app, the PC's name in Steam doesn't match its name in Moonlight (with several PCs), or **Replace Steam's stream** is on. Compare names and press **Refresh app list from PC**. |
 | "‹PC›: not reachable, using saved list" | The PC is off or none of its addresses work. Start it, try **Scan for PCs**, or set **PC address**. The message lists each attempt's error. |
@@ -274,18 +314,21 @@ Requirements: Node.js with [pnpm](https://pnpm.io/), and Python 3 for the backen
 pnpm install
 pnpm run typecheck  # TypeScript checks
 pnpm run build      # frontend -> dist/
-pnpm run test       # backend tests
+pnpm run test       # backend tests (Python) and launch option tests (node)
+pnpm run package    # build, then out/Moonbeam/ and out/decky-moonbeam.zip
 ```
 
-The plugin consists of `dist/`, `main.py`, `plugin.json`, `package.json`, `LICENSE` and `README.md`. The [Build](.github/workflows/build.yaml) workflow runs the checks, uploads that folder as the **Moonbeam** artifact, and publishes `moonbeam.zip` as the nightly release for pushes to `main`.
+The plugin consists of `dist/`, `main.py`, `plugin.json`, `package.json`, `LICENSE`, `README.md` and `assets/`, in one folder (`Moonbeam/`, named like the plugin) at the top of the ZIP: Decky's **Install Plugin from ZIP File** and install from URL accept exactly one `<folder>/plugin.json` there. The [Build](.github/workflows/build.yaml) workflow runs the checks, uploads that folder as the **Moonbeam** artifact, and publishes `moonbeam.zip` as the nightly release for pushes to `main`.
 
 | File | Purpose |
 | --- | --- |
-| `main.py` | Backend: Moonlight config, app list refresh, direct host requests, network scan, settings, debug files |
+| `main.py` | Backend: Moonlight client detection, its config, app list refresh, direct host requests, network scan, settings, debug files |
 | `src/index.tsx` | Plugin entry point, Quick Access menu, collection sync |
 | `src/gamepage.tsx` | Attaches Moonbeam to the library game page |
 | `src/playbar.tsx` | Moonbeam in Steam's play bar and the ▼ menu |
 | `src/steam.ts` | Hidden Moonlight shortcut and launching |
+| `src/launch.ts` | Shortcut target and launch options per client (tested in `tests/launch.test.ts`) |
+| `src/classes.ts` | Steam class names, looked up softly |
 | `src/collection.ts` | Moonbeam library collections |
 | `src/match.ts` | Game name ↔ host app matching |
 | `src/store.ts` | Frontend state and backend calls |

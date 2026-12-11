@@ -41,7 +41,7 @@ jobs:
       - name: Package
         run: |
           mkdir -p out/Moonbeam
-          cp -r dist main.py plugin.json package.json LICENSE README.md out/Moonbeam/
+          cp -r dist main.py plugin.json package.json LICENSE README.md assets out/Moonbeam/
           (cd out && zip -qr ../decky-moonbeam.zip Moonbeam)
 
       # The downloaded artifact is directly installable (it contains the Moonbeam folder)
